@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ADI Horizon</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  background: #0a0c10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'Arial Narrow', Arial, sans-serif;
+  user-select: none;
+  overflow: hidden;
+}
+#wrap {
+  position: relative;
+  width:  min(92vw, 86vh, 460px);
+  height: min(92vw, 86vh, 460px);
+}
+/* UN SEUL canvas, tout dedans */
+#c {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  width: 100% !important;
+  height: 100% !important;
+}
+/* ring décoratif par dessus — pointer-events:none */
+#ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 3px solid rgba(180,180,180,0.35);
+  box-shadow:
+    0 0 0 6px rgba(0,0,0,0.9),
+    0 0 0 9px rgba(120,120,120,0.25),
+    0 14px 50px rgba(0,0,0,0.98);
+  pointer-events: none;
+  z-index: 5;
+}
+/* calibration */
+#calib {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(0,0,0,0.82);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+#calib span { font-size:11px; letter-spacing:4px; color:#fa0; text-shadow:0 0 10px #fa0; }
+#calib small { font-size:9px; letter-spacing:2px; color:#555; }
+
+#bar { margin-top:14px; display:flex; gap:48px; }
+.dv { display:flex; flex-direction:column; align-items:center; gap:3px; }
+.dv .n { font-size:22px; font-weight:bold; color:#d8e8ff; letter-spacing:1px; min-width:88px; text-align:center; font-variant-numeric:tabular-nums; }
+.dv .l { font-size:9px; letter-spacing:3px; color:#444; }
+#conn { margin-top:8px; display:flex; align-items:center; gap:6px; font-size:10px; letter-spacing:2px; color:#444; }
+#dot { width:7px; height:7px; border-radius:50%; background:#622; box-shadow:0 0 5px #a33; transition:all .3s; }
+#dot.ok { background:#2a2; box-shadow:0 0 6px #4e4; }
+</style>
+</head>
+<body>
+
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="ring"></div>
+  <div id="calib"><span>CALIBRATION</span><small>TÉLÉPHONE PLAT ET IMMOBILE</small></div>
+</div>
+
+<div id="bar">
+  <div class="dv"><div class="n" id="rv">+0.0°</div><div class="l">ROLL</div></div>
+  <div class="dv"><div class="n" id="pv">+0.0°</div><div class="l">PITCH</div></div>
+</div>
+<div id="conn"><span id="dot"></span><span id="ct">CONNEXION...</span></div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const calib  = document.getElementById('calib');
+
+let roll = 0, pitch = 0;
+let SIZE = 0;
+
+function resize() {
+  SIZE = document.getElementById('wrap').offsetWidth;
+  canvas.width  = SIZE;
+  canvas.height = SIZE;
+}
+resize();
+window.addEventListener('resize', () => { resize(); });
+
+// ── DRAW TOUT SUR UN SEUL CANVAS ─────────────────────────────
+function draw() {
+  const W = SIZE, H = SIZE;
+  if (!W) { requestAnimationFrame(draw); return; }
+
+  const cx = W/2, cy = H/2;
+  const R  = W/2;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // clip circulaire
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R - 1, 0, Math.PI*2);
+  ctx.clip();
+
+  // ── fond noir par défaut ──
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  // ── ZONE ROTATIVE (roll + pitch) ──
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-roll * Math.PI / 180);
+
+  const PX = H / 90;            // 1° = px
+  const py = -pitch * PX;       // offset horizon (+ = haut)
+  const BIG = W * 1.6;
+
+  // SKY
+  const sg = ctx.createLinearGradient(0, -BIG, 0, py);
+  sg.addColorStop(0,   '#091d4e');
+  sg.addColorStop(0.6, '#0e3a8c');
+  sg.addColorStop(1,   '#1555c0');
+  ctx.fillStyle = sg;
+  ctx.fillRect(-BIG, -BIG, BIG*2, BIG + py);
+
+  // GROUND
+  const gg = ctx.createLinearGradient(0, py, 0, BIG);
+  gg.addColorStop(0,   '#7a3c18');
+  gg.addColorStop(0.5, '#542a0e');
+  gg.addColorStop(1,   '#221008');
+  ctx.fillStyle = gg;
+  ctx.fillRect(-BIG, py, BIG*2, BIG*2);
+
+  // horizon line
+  ctx.strokeStyle = 'white';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(-BIG, py);
+  ctx.lineTo( BIG, py);
+  ctx.stroke();
+
+  // ── PITCH LINES (dans repère tournant) ──
+  const steps = [
+    { d:5,  hw:0.10, lw:1.2, a:0.50, lbl:false },
+    { d:10, hw:0.20, lw:1.8, a:0.80, lbl:true  },
+    { d:15, hw:0.10, lw:1.2, a:0.50, lbl:false },
+    { d:20, hw:0.28, lw:1.8, a:0.80, lbl:true  },
+    { d:25, hw:0.10, lw:1.2, a:0.50, lbl:false },
+    { d:30, hw:0.36, lw:2.0, a:0.85, lbl:true  },
+    { d:40, hw:0.28, lw:1.6, a:0.70, lbl:true  },
+  ];
+
+  steps.forEach(({d, hw, lw, a, lbl}) => {
+    [-d, d].forEach(deg => {
+      const y   = py - deg * PX;
+      if (y < -BIG*0.85 || y > BIG*0.85) return;
+      const hW  = W * hw;
+      const gap = W * 0.04;   // gap au centre
+      const dir = deg > 0 ? 1 : -1;
+
+      ctx.strokeStyle = `rgba(255,255,255,${a})`;
+      ctx.lineWidth = lw;
+
+      // gauche
+      ctx.beginPath(); ctx.moveTo(-hW, y); ctx.lineTo(-gap, y); ctx.stroke();
+      // droite
+      ctx.beginPath(); ctx.moveTo(gap, y); ctx.lineTo(hW, y); ctx.stroke();
+
+      // terminaux verticaux style Boeing
+      const tv = lw * 3.5 * dir;
+      ctx.beginPath(); ctx.moveTo(-hW, y); ctx.lineTo(-hW, y + tv); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo( hW, y); ctx.lineTo( hW, y + tv); ctx.stroke();
+
+      if (lbl) {
+        ctx.fillStyle = `rgba(255,255,255,${a})`;
+        ctx.font = `bold ${W*0.037}px Arial Narrow,Arial`;
+        ctx.textAlign = 'center';
+        ctx.fillText(Math.abs(deg), -hW - W*0.042, y + 4);
+        ctx.fillText(Math.abs(deg),  hW + W*0.042, y + 4);
+      }
+    });
+  });
+
+  ctx.restore(); // fin zone rotative
+
+  // ── ÉLÉMENTS FIXES (ne tournent pas) ──
+
+  // CHEVRON AVION style Boeing — fixe au centre
+  const ac = W * 0.016; // épaisseur trait
+  ctx.strokeStyle = 'white';
+  ctx.lineWidth = ac * 2.8;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // aile gauche
+  ctx.beginPath();
+  ctx.moveTo(cx - W*0.35, cy);
+  ctx.lineTo(cx - W*0.17, cy);
+  ctx.lineTo(cx - W*0.10, cy + W*0.04);
+  ctx.lineTo(cx - W*0.04, cy + W*0.04);
+  ctx.stroke();
+
+  // aile droite
+  ctx.beginPath();
+  ctx.moveTo(cx + W*0.35, cy);
+  ctx.lineTo(cx + W*0.17, cy);
+  ctx.lineTo(cx + W*0.10, cy + W*0.04);
+  ctx.lineTo(cx + W*0.04, cy + W*0.04);
+  ctx.stroke();
+
+  // pointe V centrale
+  ctx.beginPath();
+  ctx.moveTo(cx - W*0.04, cy + W*0.04);
+  ctx.lineTo(cx, cy);
+  ctx.lineTo(cx + W*0.04, cy + W*0.04);
+  ctx.stroke();
+
+  // point centre
+  ctx.fillStyle = 'white';
+  ctx.beginPath();
+  ctx.arc(cx, cy, W*0.012, 0, Math.PI*2);
+  ctx.fill();
+
+  // ── ROLL ARC ──
+  const arcR = W * 0.46;
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, arcR, Math.PI, 0, false); // demi-cercle haut
+  ctx.stroke();
+
+  // ticks roll arc
+  const rollTicks = [
+    { a: 90,  len: W*0.035, lw: 2.5 },  // 0° (top)
+    { a: 70,  len: W*0.022, lw: 1.5 },  // ±20°
+    { a: 110, len: W*0.022, lw: 1.5 },
+    { a: 60,  len: W*0.022, lw: 1.5 },  // ±30°
+    { a: 120, len: W*0.022, lw: 1.5 },
+    { a: 45,  len: W*0.018, lw: 1.5 },  // ±45°
+    { a: 135, len: W*0.018, lw: 1.5 },
+    { a: 30,  len: W*0.018, lw: 1.5 },  // ±60°
+    { a: 150, len: W*0.018, lw: 1.5 },
+    { a: 80,  len: W*0.018, lw: 1.2 },  // ±10°
+    { a: 100, len: W*0.018, lw: 1.2 },
+  ];
+
+  rollTicks.forEach(({a, len, lw}) => {
+    const rad = (a - 90) * Math.PI / 180;  // 90° = top
+    const x1 = cx + arcR * Math.cos(rad);
+    const y1 = cy + arcR * Math.sin(rad);
+    const x2 = cx + (arcR - len) * Math.cos(rad);
+    const y2 = cy + (arcR - len) * Math.sin(rad);
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  });
+
+  // triangle index fixe (pointe vers l'arc en haut)
+  const triY = cy - arcR + W*0.015;
+  ctx.fillStyle = 'white';
+  ctx.beginPath();
+  ctx.moveTo(cx,         cy - arcR - W*0.005);
+  ctx.lineTo(cx - W*0.02, triY + W*0.03);
+  ctx.lineTo(cx + W*0.02, triY + W*0.03);
+  ctx.closePath();
+  ctx.fill();
+
+  // triangle mobile roll (jaune, tourne)
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(roll * Math.PI / 180);
+  const triR = arcR - W*0.04;
+  ctx.fillStyle = '#f5c400';
+  ctx.beginPath();
+  ctx.moveTo(0, -triR - W*0.005);
+  ctx.lineTo(-W*0.018, -triR + W*0.028);
+  ctx.lineTo( W*0.018, -triR + W*0.028);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // ── BEZEL RING (ombre intérieure) ──
+  const bgrad = ctx.createRadialGradient(cx, cy*0.7, R*0.3, cx, cy, R);
+  bgrad.addColorStop(0,   'rgba(0,0,0,0)');
+  bgrad.addColorStop(0.78,'rgba(0,0,0,0)');
+  bgrad.addColorStop(0.88,'rgba(0,0,0,0.3)');
+  bgrad.addColorStop(1,   'rgba(0,0,0,0.85)');
+  ctx.fillStyle = bgrad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R-1, 0, Math.PI*2);
+  ctx.fill();
+
+  ctx.restore(); // fin clip
+
+  requestAnimationFrame(draw);
+}
+
+draw();
+
+// ── WebSocket ──────────────────────────────────────────────
+const dot = document.getElementById('dot');
+const ct  = document.getElementById('ct');
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { dot.classList.add('ok'); ct.textContent = 'MADGWICK ACTIF'; };
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data);
+    roll  = d.roll;
+    pitch = d.pitch;
+    document.getElementById('rv').textContent = (roll  >= 0 ? '+' : '') + roll.toFixed(1)  + '°';
+    document.getElementById('pv').textContent = (pitch >= 0 ? '+' : '') + pitch.toFixed(1) + '°';
+    if (calib.style.display !== 'none') calib.style.display = 'none';
+  };
+  ws.onclose = () => { dot.classList.remove('ok'); ct.textContent = 'RECONNEXION...'; setTimeout(connect, 1200); };
+  ws.onerror = () => ws.close();
+}
+connect();
+</script>
+</body>
+</html>
